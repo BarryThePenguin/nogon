@@ -1122,12 +1122,52 @@ distinguish a website structure change from a transient fetch failure.
 
 ## MCP Protocol Testing
 
-The MCP endpoint uses Streamable HTTP at `POST /mcp`. Every interaction is a
-`POST` request with a JSON RPC 2.0 body. The server responds with a JSON object.
+The MCP endpoint uses Streamable HTTP at `POST /mcp`. It negotiates the
+stateless `2026-07-28` revision alongside earlier initialize-based revisions
+on the same URL:
+
+- **`2026-07-28` (stateless)**: every request carries per-request metadata in
+  `params._meta` and mirrors it in HTTP headers. Use this for new clients.
+- **Earlier initialize-based revisions** (`2025-11-25`, `2025-06-18`):
+  requests that open with `initialize`, or that omit `_meta`, negotiate the
+  newest mutually supported legacy revision.
+
 The authorization header is required only when authentication is enabled in
 the Nogon configuration.
 
-### Initialize
+### Discover
+
+```bash
+curl -s -X POST http://127.0.0.1:4433/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: server/discover" \
+  -H "Authorization: Bearer <your-access-token>" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"curl","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+`server/discover` reports the supported protocol versions, capabilities, server
+instructions, and server identity. Stateless results include
+`resultType: "complete"` and server identity in `result._meta`. Discover
+results carry a one-hour public cache hint; `tools/list` carries `ttlMs: 0`
+because tool descriptions reflect instance configuration.
+
+Every stateless request must carry:
+
+- `params._meta["io.modelcontextprotocol/protocolVersion"]`
+- `params._meta["io.modelcontextprotocol/clientCapabilities"]` (may be `{}`)
+- `MCP-Protocol-Version: 2026-07-28`, matching the body
+- `Mcp-Method`, matching the JSON-RPC method
+- `Mcp-Name` for `tools/call`, matching `params.name`; use the
+  `=?base64?<value>?=` sentinel when the name is not safe plain ASCII
+
+Mismatched or missing headers return HTTP 400 with JSON-RPC error `-32020`.
+Unsupported versions return HTTP 400 with `-32022`. Unknown methods return HTTP
+404 with `-32601`. Input problems inside a tool are returned as a normal result
+with `isError: true`, so the model can self-correct.
+
+### Legacy initialize
 
 ```bash
 curl -s -X POST http://127.0.0.1:4433/mcp \
@@ -1156,9 +1196,10 @@ curl -s -X POST http://127.0.0.1:4433/mcp \
 curl -s -X POST http://127.0.0.1:4433/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "MCP-Protocol-Version: 2025-11-25" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/list" \
   -H "Authorization: Bearer <your-access-token>" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 ```
 
 ### Search
@@ -1167,9 +1208,11 @@ curl -s -X POST http://127.0.0.1:4433/mcp \
 curl -s -X POST http://127.0.0.1:4433/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "MCP-Protocol-Version: 2025-11-25" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/call" \
+  -H "Mcp-Name: search" \
   -H "Authorization: Bearer <your-access-token>" \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search","arguments":{"query":"python async","limit":5}}}'
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"search","arguments":{"query":"python async","limit":5}}}'
 ```
 
 If `result.structuredContent.trusted.next_page_key` is present, pass its value
@@ -1186,9 +1229,11 @@ Include full text and language fields when testing optional result data:
 curl -s -X POST http://127.0.0.1:4433/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "MCP-Protocol-Version: 2025-11-25" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/call" \
+  -H "Mcp-Name: search" \
   -H "Authorization: Bearer <your-access-token>" \
-  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search","arguments":{"query":"python async","limit":5,"fields":["text","language"]}}}'
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"search","arguments":{"query":"python async","limit":5,"fields":["text","language"]}}}'
 ```
 
 ### Preview
@@ -1197,9 +1242,11 @@ curl -s -X POST http://127.0.0.1:4433/mcp \
 curl -s -X POST http://127.0.0.1:4433/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "MCP-Protocol-Version: 2025-11-25" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/call" \
+  -H "Mcp-Name: get_preview" \
   -H "Authorization: Bearer <your-access-token>" \
-  -d '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_preview","arguments":{"url":"https://example.com/article"}}}'
+  -d '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"get_preview","arguments":{"url":"https://example.com/article"}}}'
 ```
 
 Use `fields` to select `text`, `html`, and `metadata`. Omitted fields default
@@ -1222,9 +1269,11 @@ portions may split tags or entities and must be reassembled before rendering.
 curl -s -X POST http://127.0.0.1:4433/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "MCP-Protocol-Version: 2025-11-25" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/call" \
+  -H "Mcp-Name: get_history" \
   -H "Authorization: Bearer <your-access-token>" \
-  -d '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_history","arguments":{"mode":"indexed","limit":10}}}'
+  -d '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"get_history","arguments":{"mode":"indexed","limit":10}}}'
 ```
 
 ### Facet Counts
@@ -1233,9 +1282,11 @@ curl -s -X POST http://127.0.0.1:4433/mcp \
 curl -s -X POST http://127.0.0.1:4433/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "MCP-Protocol-Version: 2025-11-25" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/call" \
+  -H "Mcp-Name: get_facets" \
   -H "Authorization: Bearer <your-access-token>" \
-  -d '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_facets","arguments":{"query":"python","limit":5}}}'
+  -d '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"get_facets","arguments":{"query":"python","limit":5}}}'
 ```
 
 The response's `trusted.reported_total` counts matching indexed documents.
@@ -1248,13 +1299,15 @@ content boundary in both structured content and the text fallback.
 
 ### Supported Methods
 
-The endpoint negotiates MCP protocol versions `2025-11-25` and `2025-06-18`.
-If a client requests another version during initialization, Nogon offers
-`2025-11-25`.
+The endpoint negotiates MCP protocol versions `2026-07-28`, `2025-11-25`, and
+`2025-06-18`. New clients use `server/discover` and per-request `_meta`
+metadata. If a legacy client requests an unknown version during initialization,
+Nogon offers `2025-11-25`.
 
 | Method                      | Description                                                 |
 | --------------------------- | ----------------------------------------------------------- |
-| `initialize`                | Capability negotiation, required before any other call      |
+| `server/discover`           | Protocol version, capabilities, and server identity         |
+| `initialize`                | Legacy capability negotiation, required before legacy calls |
 | `ping`                      | Liveness check                                              |
 | `tools/list`                | Returns the list of available tools and their input schemas |
 | `tools/call`                | Executes a tool by name with the provided arguments         |

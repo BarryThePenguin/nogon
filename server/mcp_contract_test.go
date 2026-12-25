@@ -538,7 +538,7 @@ func TestMCPInitializeContract(t *testing.T) {
 	if got := string(body.Result.Capabilities); got != `{"tools":{}}` {
 		t.Fatalf("capabilities = %s, want {\"tools\":{}}", got)
 	}
-	if body.Result.Instructions != "" {
-		t.Fatalf("instructions = %q, want empty", body.Result.Instructions)
+	if body.Result.Instructions != mcpServerInstructions {
+		t.Fatalf("instructions = %q, want server instructions", body.Result.Instructions)
 	}
 }

@@ -16,7 +16,10 @@ retrieve stored previews, and inspect Nogon history through MCP tools.
 POST /mcp
 ```
 
-Configure MCP clients to use this URL with the Streamable HTTP transport.
+Configure MCP clients to use this URL with the Streamable HTTP transport. The
+endpoint negotiates MCP protocol versions `2026-07-28`, `2025-11-25`, and
+`2025-06-18`. See [MCP Protocol Testing](/docs/developer#mcp-protocol-testing)
+for the wire details.
 
 MCP applies Nogon's usual origin checks when a client sends an `Origin` header.
 The `nogon://` origin and its legacy alias `hister://` are supported. `localhost`

@@ -1169,12 +1169,15 @@ func TestMCPWireProtocol(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown method returns JSON RPC error", func(t *testing.T) {
+	t.Run("unknown method returns not found on new protocol", func(t *testing.T) {
 		rec := testutil.ServeHTTP(t, handler, http.MethodPost, "/mcp", strings.NewReader(
-			`{"jsonrpc":"2.0","id":"request-1","method":"tools/unknown"}`,
-		), mcpTestHeaders(map[string]string{"Authorization": "Bearer secret"}))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+			`{"jsonrpc":"2.0","id":"request-1","method":"tools/unknown","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`,
+		), mcpTestHeaders(map[string]string{
+			"Authorization":        "Bearer secret",
+			"MCP-Protocol-Version": "2026-07-28",
+		}))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusNotFound, rec.Body.String())
 		}
 		var response struct {
 			ID    json.RawMessage `json:"id"`
@@ -1191,17 +1194,6 @@ func TestMCPWireProtocol(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown method checks protocol version", func(t *testing.T) {
-		headers := mcpTestHeaders(map[string]string{"Authorization": "Bearer secret"})
-		headers["MCP-Protocol-Version"] = "2024-11-05"
-		rec := testutil.ServeHTTP(t, handler, http.MethodPost, "/mcp", strings.NewReader(
-			`{"jsonrpc":"2.0","id":1,"method":"tools/unknown"}`,
-		), headers)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
-		}
-	})
-
 	t.Run("unknown notification is rejected", func(t *testing.T) {
 		rec := testutil.ServeHTTP(t, handler, http.MethodPost, "/mcp", strings.NewReader(
 			`{"jsonrpc":"2.0","method":"notifications/unknown"}`,
@@ -1211,8 +1203,21 @@ func TestMCPWireProtocol(t *testing.T) {
 		}
 	})
 
-	t.Run("Goose discovery fallback", func(t *testing.T) {
-		discover := func(version string, wantCode int) []string {
+	t.Run("discover advertises supported versions", func(t *testing.T) {
+		type reply struct {
+			ID     int `json:"id"`
+			Result struct {
+				SupportedVersions []string `json:"supportedVersions"`
+				Instructions      string   `json:"instructions"`
+				TTLMs             int      `json:"ttlMs"`
+				CacheScope        string   `json:"cacheScope"`
+			} `json:"result"`
+			Error struct {
+				Code int                                `json:"code"`
+				Data mcp.UnsupportedProtocolVersionData `json:"data"`
+			} `json:"error"`
+		}
+		discover := func(version string) reply {
 			t.Helper()
 			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{
 				"io.modelcontextprotocol/protocolVersion":%q,
@@ -1224,29 +1229,61 @@ func TestMCPWireProtocol(t *testing.T) {
 				"Mcp-Method":           "server/discover",
 				"MCP-Protocol-Version": version,
 			}))
-			var reply struct {
-				ID    int `json:"id"`
-				Error struct {
-					Code int                                `json:"code"`
-					Data mcp.UnsupportedProtocolVersionData `json:"data"`
-				} `json:"error"`
-			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+			var resp reply
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 				t.Fatalf("discover %s: HTTP %d: %s", version, rec.Code, rec.Body.String())
 			}
-			if reply.ID != 1 || reply.Error.Code != wantCode {
-				t.Fatalf("discover %s: got %s, want error %d for request 1", version, rec.Body.String(), wantCode)
+			if resp.ID != 1 {
+				t.Fatalf("discover %s: ID = %d, want 1; response %s", version, resp.ID, rec.Body.String())
 			}
-			return reply.Error.Data.Supported
+			return resp
 		}
 
-		supported := discover("2026-07-28", mcp.CodeUnsupportedProtocolVersion)
-		if !slices.Contains(supported, "2025-11-25") {
-			t.Fatalf("discovery advertised %v, want 2025-11-25 for Goose", supported)
+		want := []string{"2026-07-28", "2025-11-25", "2025-06-18"}
+		got := discover("2026-07-28")
+		if got.Error.Code != 0 || !slices.Equal(got.Result.SupportedVersions, want) {
+			t.Fatalf("discover 2026-07-28: code = %d, supported = %v, want success and %v", got.Error.Code, got.Result.SupportedVersions, want)
 		}
-		// Goose retries discovery at the shared version. Method not found tells it
-		// to switch to the initialize handshake.
-		discover("2025-11-25", jsonrpc.CodeMethodNotFound)
+		if got.Result.Instructions != mcpServerInstructions {
+			t.Fatalf("discover instructions = %q, want server instructions", got.Result.Instructions)
+		}
+		if got.Result.TTLMs != mcpDiscoverCacheTTLMs || got.Result.CacheScope != "public" {
+			t.Fatalf("discover cache = %d/%q, want %d/public", got.Result.TTLMs, got.Result.CacheScope, mcpDiscoverCacheTTLMs)
+		}
+		unsupported := discover("2099-01-01")
+		if unsupported.Error.Code != mcp.CodeUnsupportedProtocolVersion || !slices.Equal(unsupported.Error.Data.Supported, want) {
+			t.Fatalf("discover unsupported: code = %d, supported = %v, want %d and %v", unsupported.Error.Code, unsupported.Error.Data.Supported, mcp.CodeUnsupportedProtocolVersion, want)
+		}
+		// Legacy clients continue to use the initialize handshake.
+		if code := discover("2025-11-25").Error.Code; code != jsonrpc.CodeMethodNotFound {
+			t.Fatalf("legacy discover: code = %d, want %d", code, jsonrpc.CodeMethodNotFound)
+		}
+	})
+
+	t.Run("tools/list cache hint", func(t *testing.T) {
+		rec := testutil.ServeHTTP(t, handler, http.MethodPost, "/mcp", strings.NewReader(
+			`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`,
+		), mcpTestHeaders(map[string]string{
+			"Authorization":        "Bearer secret",
+			"Mcp-Method":           "tools/list",
+			"MCP-Protocol-Version": "2026-07-28",
+		}))
+		var reply struct {
+			Result struct {
+				TTLMs      int    `json:"ttlMs"`
+				CacheScope string `json:"cacheScope"`
+			} `json:"result"`
+			Error *mcpRPCError `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+			t.Fatalf("HTTP %d: %v: %s", rec.Code, err, rec.Body.String())
+		}
+		if reply.Error != nil {
+			t.Fatalf("tools/list error = %+v", reply.Error)
+		}
+		if reply.Result.TTLMs != 0 || reply.Result.CacheScope != "public" {
+			t.Fatalf("tools/list cache = %d/%q, want 0/public", reply.Result.TTLMs, reply.Result.CacheScope)
+		}
 	})
 
 	t.Run("initialize advertises only tools", func(t *testing.T) {
@@ -1298,6 +1335,7 @@ func TestMCPWireProtocol(t *testing.T) {
 func TestMCPInitializeNegotiatesProtocolVersion(t *testing.T) {
 	cfg, handler := newTokenTestServer(t, false)
 	for _, tc := range []struct{ request, want string }{
+		{"2026-07-28", "2026-07-28"},
 		{"2025-11-25", "2025-11-25"},
 		{"2025-06-18", "2025-06-18"},
 		{"2024-11-05", "2025-11-25"},
